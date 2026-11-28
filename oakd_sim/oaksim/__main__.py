@@ -137,8 +137,12 @@ def _cmd_drone(a):
 
 def _cmd_record(a):
     from .tools.record import record
+    worlds = []
+    for pat in a.worlds or []:
+        worlds += sorted(glob.glob(pat)) or [pat]
     record(Path(a.out), episodes=a.episodes, seconds=a.seconds, hz=a.hz,
-           templates=a.templates, seed=a.seed, preview=a.preview)
+           templates=a.templates, seed=a.seed, preview=a.preview, worlds=worlds,
+           policy=a.policy, beta=a.beta)
     return 0
 
 
@@ -222,6 +226,9 @@ def main(argv=None):
     r.add_argument("--templates", nargs="*", default=None)
     r.add_argument("--seed", type=int, default=0)
     r.add_argument("--preview", action="store_true")
+    r.add_argument("--worlds", nargs="*", default=None, help="world YAMLs/globs to cycle through")
+    r.add_argument("--policy", default=None, help="DroNet ONNX for DAgger rounds")
+    r.add_argument("--beta", type=float, default=0.5, help="DAgger: prob. the expert flies a step")
     r.set_defaults(fn=_cmd_record)
 
     e = sub.add_parser("eval", help="closed-loop test suite for the DroNet controller")

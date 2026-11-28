@@ -387,6 +387,9 @@ def _extra_objects(b: _Builder):
             raise ValueError(f"objects[{i}].type '{t}' not supported")
         pos = o.get("pos", [0, 0, 0.5])
         size = o.get("size", [0.3, 0.3, 0.5])
+        need = {"box": 3, "ellipsoid": 3, "cylinder": 2, "capsule": 2, "sphere": 1}[t]
+        if len(size) < need or any(v <= 0 for v in size[:need]):
+            raise ValueError(f"objects[{i}] ({t}) needs {need} positive size values, got {size}")
         b.add(o.get("name", "object"), t, pos, size, euler=o.get("euler"),
               rgba=o.get("rgba"), label=o.get("label", o.get("name", "object")))
 

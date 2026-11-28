@@ -32,6 +32,28 @@ HERE = Path(__file__).resolve()
 DEFAULT_DRONET = HERE.parents[2] / "tiny-pulp-dronet-v3"
 
 
+def _install_nemo_shim():
+    """PULP-DroNet's ResBlock uses NEMO's PACT_IntegerAdd for the bypass. In float (non-quantised)
+    mode that is a plain sum, so a tiny stand-in lets the full model train and export to ONNX
+    without installing NEMO."""
+    import types
+    import torch.nn as nn
+    if "nemo" in sys.modules:
+        return
+
+    class PACT_IntegerAdd(nn.Module):
+        def forward(self, *xs):
+            out = xs[0]
+            for x in xs[1:]:
+                out = out + x
+            return out
+
+    nemo, q, p = (types.ModuleType(n) for n in ("nemo", "nemo.quant", "nemo.quant.pact"))
+    p.PACT_IntegerAdd = PACT_IntegerAdd
+    q.pact, nemo.quant = p, q
+    sys.modules.update({"nemo": nemo, "nemo.quant": q, "nemo.quant.pact": p})
+
+
 def load_rows(root: Path) -> list[dict]:
     rows = []
     with open(root / "labels.csv", encoding="utf-8") as f:
@@ -47,7 +69,10 @@ def main():
     ap.add_argument("--data", required=True, nargs="+", help="dataset folder(s) with labels.csv")
     ap.add_argument("--extra-data", nargs="*", default=[], help="real OAK frames, same format")
     ap.add_argument("--dronet-root", default=str(DEFAULT_DRONET))
-    ap.add_argument("--weights", default=None, help="start weights (default: tiny 0.125 .pth)")
+    ap.add_argument("--arch", default="tiny", choices=["tiny", "resblock"],
+                    help="tiny = dw-pw 0.125 (32 KB blob); resblock = full PULP-DroNet v3 ResBlock 1.0 "
+                         "(321k params, ~40x larger - still easy for the MyriadX VPU)")
+    ap.add_argument("--weights", default=None, help="start weights (default: the matching .pth in model/)")
     ap.add_argument("--scratch", action="store_true", help="train from random init")
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--batch", type=int, default=32)
@@ -62,7 +87,8 @@ def main():
     import torch.nn as nn
 
     sys.path.insert(0, a.dronet_root)
-    from model.dronet_v3 import Depthwise_Separable, dronet          # noqa: E402
+    _install_nemo_shim()
+    import model.dronet_v3 as dv3                                     # noqa: E402
 
     random.seed(a.seed)
     np.random.seed(a.seed)
@@ -104,9 +130,15 @@ def main():
             Y[i] = (s, float(r["collision"]))
         return torch.from_numpy(X), torch.from_numpy(Y)
 
-    net = dronet(depth_mult=0.125, block_class=Depthwise_Separable, bypass=False)
+    if a.arch == "tiny":
+        net = dv3.dronet(depth_mult=0.125, block_class=dv3.Depthwise_Separable, bypass=False)
+        default_w = "tiny-pulp-dronet-v3-dw-pw-0.125.pth"
+    else:
+        dv3.nemo = sys.modules["nemo"]
+        net = dv3.dronet(depth_mult=1.0, block_class=dv3.ResBlock, bypass=True)
+        default_w = "pulp-dronet-v3-resblock-1.0.pth"
     if not a.scratch:
-        w = Path(a.weights) if a.weights else Path(a.dronet_root) / "model" / "tiny-pulp-dronet-v3-dw-pw-0.125.pth"
+        w = Path(a.weights) if a.weights else Path(a.dronet_root) / "model" / default_w
         st = torch.load(str(w), map_location="cpu")
         st = st.get("state_dict", st) if isinstance(st, dict) else st
         net.load_state_dict({k.replace("module.", ""): v for k, v in st.items()})
@@ -136,7 +168,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     m0 = evaluate()
     print(f"before fine-tuning: {m0}")
-    best, hist = -1e9, [{"epoch": 0, **m0}]
+    best = m0["coll_f1"] - m0["steer_rmse"] - m0["false_alarm_rate"]
+    hist = [{"epoch": 0, **m0}]
+    torch.save(net.state_dict(), out / "best.pth")
     for ep in range(1, a.epochs + 1):
         net.train()
         random.shuffle(train)
@@ -159,7 +193,7 @@ def main():
             torch.save(net.state_dict(), out / "best.pth")
     net.load_state_dict(torch.load(out / "best.pth", map_location="cpu"))
     net.eval()
-    onnx_path = out / "dronet_ft.onnx"
+    onnx_path = out / f"dronet_{a.arch}_ft.onnx"
     torch.onnx.export(net, torch.zeros(1, 1, 200, 200), str(onnx_path), input_names=["input"],
                       output_names=["steer", "coll"], opset_version=12, do_constant_folding=True,
                       dynamo=False)

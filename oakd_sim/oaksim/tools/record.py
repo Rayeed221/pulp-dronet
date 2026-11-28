@@ -64,7 +64,12 @@ class Expert:
 
 
 def record(out: Path, episodes: int = 10, seconds: float = 40.0, hz: float = 10.0,
-           templates=None, seed: int = 0, preview: bool = False) -> Path:
+           templates=None, seed: int = 0, preview: bool = False, worlds=None,
+           policy=None, beta: float = 0.5) -> Path:
+    """worlds: list of YAML paths to cycle through (else random worlds).
+    policy:  path to a DroNet ONNX -> DAgger: the learned policy flies (with prob 1-beta per
+             step), the expert still provides every label, so the dataset covers the states
+             the model actually gets itself into."""
     import cv2
     out = Path(out)
     (out / "images").mkdir(parents=True, exist_ok=True)
@@ -76,9 +81,19 @@ def record(out: Path, episodes: int = 10, seconds: float = 40.0, hz: float = 10.
     if new:
         w.writerow(["image", "steer", "collision", "gt_depth_m", "world", "episode", "t"])
     n_total = n_coll = 0
+    net = None
+    if policy:
+        from .dronet import DroNetONNX
+        net = DroNetONNX(Path(policy))
+    worlds = [Path(w) for w in (worlds or [])]
     for ep in range(episodes):
-        tpl = rng.choice(templates) if templates else None
-        sc = random_scenario(tpl, seed=rng.randint(0, 10**6))
+        if worlds:
+            sc = Scenario.load(worlds[ep % len(worlds)])
+            if ep >= len(worlds):                     # 2nd pass over the list: new layout
+                sc.seed += 7919 * (ep // len(worlds))
+        else:
+            tpl = rng.choice(templates) if templates else None
+            sc = random_scenario(tpl, seed=rng.randint(0, 10**6))
         sc.spawn = (sc.spawn[0], sc.spawn[1], rng.uniform(-180, 180) if sc.template not in
                     ("corridor", "dhaka_alley") else 0.0)
         sc.save(out / "worlds" / f"ep{ep:04d}_{sc.name}.yaml")
@@ -93,7 +108,12 @@ def record(out: Path, episodes: int = 10, seconds: float = 40.0, hz: float = 10.
         while core.t < 4.0 + seconds:
             b = core.oak.capture()
             v, yr = expert.act(b.gt_depth, core.t)
-            core.fc.set_velocity_body_frd(v, 0.0, 0.0, yr)         # FRD: + yaw = right
+            if net is not None and rng.random() > beta:              # DAgger: policy flies
+                ps, pc = net(crop_for_model(b.left))
+                core.fc.set_velocity_body_frd(0.0 if pc > 0.5 else 0.8 * (1 - pc), 0.0, 0.0,
+                                              ps * MAX_YAW)
+            else:
+                core.fc.set_velocity_body_frd(v, 0.0, 0.0, yr)         # FRD: + yaw = right
             d_mm = center_depth_mm((b.gt_depth * 1000.0).astype(np.float32))
             coll = int(0 < d_mm < DEPTH_COLLISION_MM)
             name = f"ep{ep:04d}_{i:05d}.png"
