@@ -32,10 +32,10 @@ class OakPerception(threading.Thread):
         self.display, self.status_fn = display, status_fn
         self.ready = threading.Event()
         self.error: Optional[BaseException] = None
-        self._stop = threading.Event()
+        self._halt = threading.Event()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
 
     def run(self) -> None:
         try:
@@ -59,7 +59,7 @@ class OakPerception(threading.Thread):
         steer = coll = 0.0
         gray = None
         try:
-            while pipeline.isRunning() and not self._stop.is_set():
+            while pipeline.isRunning() and not self._halt.is_set():
                 nn_data = q_nn.tryGet()
                 frame = q_prev.tryGet()
                 depth_data = q_depth.tryGet() if q_depth else None
@@ -169,10 +169,10 @@ class SimPerception(threading.Thread):
         self.dt = 1.0 / rate_hz
         self.ready = threading.Event()
         self.error = None
-        self._stop = threading.Event()
+        self._halt = threading.Event()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
 
     def sense(self) -> dict:
         p = self.backend.pose()
@@ -211,6 +211,6 @@ class SimPerception(threading.Thread):
 
     def run(self) -> None:
         self.ready.set()
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             self.store.update(**self.sense())
-            self._stop.wait(self.dt)
+            self._halt.wait(self.dt)

@@ -1,0 +1,21 @@
+name: forest
+template: forest
+seed: 4
+size:
+- 30.0
+- 30.0
+height: 3.0
+obstacle_count: 0
+textures: true
+lighting: random
+fog: false
+spawn:
+- 0.0
+- 0.0
+- 0.0
+clear_radius: 1.3
+goal: null
+objects: []
+meshes: []
+corridor_width: 2.4
+corridor_length: 24.0

@@ -1,0 +1,7 @@
+mujoco>=3.2
+numpy
+opencv-python
+onnxruntime
+pymavlink
+pyyaml
+pytest

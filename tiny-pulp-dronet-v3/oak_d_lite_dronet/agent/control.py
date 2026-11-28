@@ -57,7 +57,7 @@ class ControlLoop(threading.Thread):
         self.dt = 1.0 / rate_hz
         self._lock = threading.Lock()
         self._behavior: Optional[Behavior] = None
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self.last_cmd = Cmd()
         self.last_reasons: list[str] = []
 
@@ -77,7 +77,7 @@ class ControlLoop(threading.Thread):
 
     def shutdown(self) -> None:
         self.cancel()
-        self._stop.set()
+        self._halt.set()
 
     @staticmethod
     def _finish(b: Behavior, status: str) -> None:
@@ -87,7 +87,7 @@ class ControlLoop(threading.Thread):
     # -- loop -----------------------------------------------------------------
     def run(self) -> None:
         t_last = time.time()
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             t0 = time.time()
             dt = t0 - t_last
             t_last = t0
@@ -133,7 +133,7 @@ class ControlLoop(threading.Thread):
             except Exception as exc:          # never let comms kill the loop
                 reasons = reasons + [f"backend error: {exc}"]
             self.last_cmd, self.last_reasons = safe, reasons
-            self._stop.wait(max(0.0, self.dt - (time.time() - t0)))
+            self._halt.wait(max(0.0, self.dt - (time.time() - t0)))
         try:
             self.backend.send(Cmd())
         except Exception:
