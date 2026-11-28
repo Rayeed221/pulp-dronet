@@ -7,3 +7,7 @@ torch>=1.10.0
 torchvision>=0.11.0
 onnx>=1.12.0
 onnxruntime>=1.12.0
+
+# LLM drone agent (run_agent.py) - Ollama is called over HTTP, no Python package needed
+pymavlink>=2.4.40   # only for --mavlink-url
+pytest>=7.0         # tests/

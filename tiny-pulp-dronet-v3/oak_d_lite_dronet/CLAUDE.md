@@ -90,3 +90,13 @@ The parent project CLAUDE.md has the full v3 API patterns. Key points specific t
 | Low FPS (< 5) | Use USB 3 port with a quality USB-C cable; avoid hubs |
 | Device drops after 1–2 min | Known hardware/cable issue; use powered hub or direct motherboard port |
 | Wrong depth values | Confirm depth output is uint16 mm, not normalized float |
+
+## LLM drone agent (`run_agent.py`, `agent/`)
+
+Three tiers: Ollama LLM plans via tool calls (`agent/tools.py`) → `Skills` install time-limited behaviors on a 10 Hz `ControlLoop` → every command passes `SafetyGovernor.filter()` → backend (`SimBackend` for `--sim`/dry-run, `MavlinkBackend` for `--mavlink-url`). `OakPerception` reuses `run_dronet_oak.build_pipeline()` and the depth-bias helpers, so keep their signatures stable.
+
+- Run tests (no hardware/Ollama): `python -m pytest tests -q`
+- Scripted sim demo: `python run_agent.py --sim --demo`
+- Never let the LLM produce raw velocities; new capabilities = new skill method + schema in `tools.py`.
+- `--allow-takeoff` is required before the agent may arm a real vehicle.
+- Body-frame convention: vx fwd, vy right, vz DOWN (NED), yaw + = clockwise. LLM-facing tools use `up_m`.
