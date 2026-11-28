@@ -109,7 +109,7 @@ def main():
     ap.add_argument("--mavlink-url", default=None, help="e.g. tcp:127.0.0.1:5763 or COM5")
     ap.add_argument("--allow-takeoff", action="store_true",
                     help="let the agent arm + take off a REAL vehicle (off by default)")
-    ap.add_argument("--model", default="qwen3:4b", help="Ollama chat model with tool support")
+    ap.add_argument("--model", default="qwen3.5:latest", help="Ollama chat model with tool support")
     ap.add_argument("--vision-model", default=None, help="Ollama VLM, e.g. qwen2.5vl:3b")
     ap.add_argument("--ollama-host", default="http://localhost:11434")
     ap.add_argument("--think", action="store_true",

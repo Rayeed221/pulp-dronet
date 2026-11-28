@@ -33,7 +33,7 @@ pip install -r requirements.txt pymavlink
 PYTHONUTF8=1 python run_agent.py --sim --demo
 
 # 1) Simulation + your local LLM
-ollama pull qwen3:4b
+ollama pull qwen3.5:latest
 PYTHONUTF8=1 python run_agent.py --sim
 drone> take off, scan the room, fly to the most open side and come back home
 
@@ -74,7 +74,7 @@ tests/test_agent.py  22 hardware-free tests (python -m pytest tests -q)
 ```
 
 ## Notes
-- **Model choice:** any Ollama model with tool calling works (qwen3:4b, qwen3:1.7b, llama3.2:3b). Models without tool support fall back to emitting `{"tool": ..., "args": ...}` JSON. Thinking is off by default to keep latency low; `--think` turns it on.
+- **Model choice:** any Ollama model with tool calling works (qwen3.5:latest, qwen3:4b, llama3.2:3b). Models without tool support fall back to emitting `{"tool": ..., "args": ...}` JSON. Thinking is off by default to keep latency low; `--think` turns it on.
 - **`explore`** is the original DroNet behaviour, with the paper's low-pass filters (α = 0.7 on speed, β = 0.5 on yaw) and speed scaled by (1 − collision). When blocked, it keeps yawing toward the more open side instead of freezing.
 - **Positions:** in dry run they're dead-reckoned, so `go_to_place` is only approximate. With MAVLink they come from the FC's `LOCAL_POSITION_NED` (needs optical flow, VIO or GPS for real accuracy).
 - **Extending:** to add a skill, write a method in `skills.py` and add its schema in `tools.py`.

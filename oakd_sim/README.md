@@ -38,7 +38,7 @@ Or by hand: `pip install -r requirements.txt && pip install -e .`. Python 3.10â€
 :: 1. PULP-DroNet exactly as on the real drone (sim window + your script)
 demo_dronet.bat worlds\corridor.yaml
 
-:: 2. The LLM drone agent (Ollama qwen3:4b; append --demo for the scripted mission)
+:: 2. The LLM drone agent (Ollama qwen3.5:latest; append --demo for the scripted mission)
 demo_agent.bat worlds\room.yaml
 
 :: or step by step, in two terminals:

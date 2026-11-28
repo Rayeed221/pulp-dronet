@@ -59,7 +59,7 @@ Coordinates: metres, x forward from the drone spawn at (0,0), y to the LEFT, z u
 Keep a 1.5 m clear zone around (0,0). Request: {request}"""
 
 
-def scenario_from_prompt(request: str, model: str = "qwen3:4b",
+def scenario_from_prompt(request: str, model: str = "qwen3.5:latest",
                          host: str = "http://localhost:11434", retries: int = 2) -> Scenario:
     msgs = [{"role": "user", "content": _PROMPT.format(templates=", ".join(TEMPLATES), request=request)}]
     last_err = None

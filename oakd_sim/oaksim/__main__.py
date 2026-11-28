@@ -182,7 +182,7 @@ def main(argv=None):
     wr.add_argument("--preview", action="store_true")
     wp = wsub.add_parser("prompt", help="describe a world in plain language (local Ollama)")
     wp.add_argument("text", nargs="+")
-    wp.add_argument("--model", default="qwen3:4b")
+    wp.add_argument("--model", default="qwen3.5:latest")
     wp.add_argument("--ollama-host", default="http://localhost:11434")
     wp.add_argument("--out")
     wv = wsub.add_parser("preview")

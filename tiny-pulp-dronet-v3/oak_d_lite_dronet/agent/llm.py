@@ -41,7 +41,7 @@ def http_post_json(url: str, payload: dict, timeout: float) -> dict:
 
 
 class OllamaClient:
-    def __init__(self, model: str = "qwen3:4b", host: str = "http://localhost:11434",
+    def __init__(self, model: str = "qwen3.5:latest", host: str = "http://localhost:11434",
                  timeout: float = 120.0, think: Optional[bool] = False,
                  temperature: float = 0.2, transport: Optional[Transport] = None):
         self.model, self.host, self.timeout = model, host.rstrip("/"), timeout

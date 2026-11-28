@@ -1,5 +1,5 @@
 @echo off
-REM Simulator + the LLM drone agent (needs Ollama running with qwen3:4b, or add --demo).
+REM Simulator + the LLM drone agent (needs Ollama running with qwen3.5:latest, or add --demo).
 cd /d %~dp0
 call .venv\Scripts\activate
 set PYTHONUTF8=1
