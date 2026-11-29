@@ -114,7 +114,10 @@ class RtabmapBridge(SlamBackend):
         self.last_map_T_base: Optional[np.ndarray] = None
         self.last_odom: Optional[np.ndarray] = None
         self.grid = None
+        self.grid_origin = None
         self.world_T_map = T_from(core.R, core.pos)     # map frame = take-off body pose
+        self.align = np.eye(4)                          # optional frame correction (see check.py)
+        self.raw = None
         self.n_slam = self.n_odom = 0
         log("[rtabmap] RTABMapVIO -> RTABMapSLAM running on host")
 
@@ -183,11 +186,17 @@ class RtabmapBridge(SlamBackend):
                 break
             time.sleep(0.002)
         while self.q_grid.has():
-            self.grid = self.q_grid.get().getCvFrame()
+            md = self.q_grid.get()                  # dai.MapData: .map (ImgFrame) + minX/minY origin
+            try:
+                self.grid = md.map.getCvFrame()
+                self.grid_origin = (float(md.minX), float(md.minY))
+            except Exception:
+                pass
         T = self.last_map_T_base if self.last_map_T_base is not None else self.last_odom
         if T is None:
             return None
-        return self.world_T_map @ T
+        self.raw = T
+        return self.world_T_map @ self.align @ T
 
     def info(self):
         return {"odom_msgs": self.n_odom, "slam_msgs": self.n_slam}

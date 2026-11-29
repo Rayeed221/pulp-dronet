@@ -2,16 +2,31 @@
 `python -m oaksim slamcheck` - does DepthAI v3 RTABMapVIO/RTABMapSLAM work with simulated
 frames on THIS machine?  (Plug the OAK-D Lite in first; it only provides calibration.)
 
-Flies a scripted loop in a textured room, feeds rect + depth + IMU at 10 Hz and prints
-message counts and pose error against ground truth every few seconds.
+Flies a scripted loop in a textured room, feeds rect + depth + IMU at 10 Hz and prints, every
+3 s, the true displacement, RTAB-Map's raw displacement and the error. It also fits the best
+rotation between the two trajectories: if the error is small only AFTER that rotation, the
+frame convention (local transform / IMU axes) is wrong, not the odometry itself - the fitted
+rotation tells which axes are swapped.
 """
 
 from __future__ import annotations
 
 import math
-import time
 
 import numpy as np
+
+
+def _fit_rotation(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """Rotation R minimising |R a_i - b_i| (Kabsch, no translation: both start at 0)."""
+    H = A.T @ B
+    U, _, Vt = np.linalg.svd(H)
+    D = np.diag([1, 1, np.sign(np.linalg.det(Vt.T @ U.T))])
+    return Vt.T @ D @ U.T
+
+
+def _rpy(R: np.ndarray):
+    return (math.degrees(math.atan2(R[2, 1], R[2, 2])), math.degrees(-math.asin(max(-1, min(1, R[2, 0])))),
+            math.degrees(math.atan2(R[1, 0], R[0, 0])))
 
 
 def check(seconds: float = 30.0) -> int:
@@ -40,29 +55,59 @@ def check(seconds: float = 30.0) -> int:
     core.step(5.0)
     core.pop_imu()
     br = RtabmapBridge(core, db_path="slamcheck.db")
-    t0, last_print = core.t, 0.0
-    errs = []
+    p0, R0 = core.pos.copy(), core.R.copy()
+    gt_d, est_d = [], []
+    t0, last_print = core.t, -10.0
     try:
         while core.t - t0 < seconds:
             t = core.t - t0
-            # gentle square-ish loop: forward + slow yaw
-            core.fc.set_velocity_body_frd(0.35, 0.0, 0.05 * math.sin(t / 3), 0.25)
+            # 5 s forward, then a slow forward arc: translation first makes frame errors obvious
+            yaw = 0.0 if t < 5 else 0.25
+            core.fc.set_velocity_body_frd(0.35, 0.0, 0.05 * math.sin(t / 3), yaw)
             core.step(0.1)
             b = core.oak.capture()
             d = emulate_depth(b.gt_depth, b.left, core.oak_spec, core.rng)
             T = br.update(core, b, d, core.pop_imu())
-            if T is not None:
-                errs.append(float(np.linalg.norm(T[:3, 3] - core.pos)))
-            if t - last_print > 3:
+            if T is None or br.raw is None:
+                continue
+            g = R0.T @ (core.pos - p0)                    # true motion in the take-off body frame
+            e = br.raw[:3, 3].copy()                      # RTAB-Map raw (map = take-off base frame)
+            gt_d.append(g)
+            est_d.append(e)
+            if t - last_print >= 3:
                 last_print = t
-                e = f"{errs[-1]:.3f} m" if errs else "no pose yet"
-                print(f"t={t:5.1f}s  odom msgs={br.n_odom:4d}  slam msgs={br.n_slam:4d}  pose error={e}")
+                print(f"t={t:5.1f}s odom={br.n_odom:4d} slam={br.n_slam:4d}  true={np.round(g, 2)}  "
+                      f"rtab={np.round(e, 2)}  error={np.linalg.norm(g - e):.2f} m")
     finally:
         br.close()
         core.oak.close()
-    if not errs:
-        print("FAIL: RTAB-Map produced no pose. Check the console for RTAB-Map warnings.")
+    if len(est_d) < 5:
+        print("FAIL: RTAB-Map produced (almost) no pose. Check the console for RTAB-Map warnings.")
         return 1
-    print(f"OK: {len(errs)} poses, mean error {np.mean(errs):.3f} m, final {errs[-1]:.3f} m "
-          f"(database: slamcheck.db - open it in the RTAB-Map desktop app)")
-    return 0
+    G, E = np.array(gt_d), np.array(est_d)
+    raw_err = np.linalg.norm(G - E, axis=1)
+    moved = float(np.linalg.norm(G[-1]))
+    est_moved = float(np.linalg.norm(E[-1]))
+    R = _fit_rotation(E, G)
+    al_err = np.linalg.norm(G - E @ R.T, axis=1)
+    print(f"\ntrue path end {np.round(G[-1], 2)} ({moved:.2f} m from start), "
+          f"RTAB-Map end {np.round(E[-1], 2)} ({est_moved:.2f} m)")
+    print(f"raw error:     mean {raw_err.mean():.3f} m, final {raw_err[-1]:.3f} m")
+    print(f"after fitting a rotation {tuple(round(v, 1) for v in _rpy(R))} deg (roll, pitch, yaw): "
+          f"mean {al_err.mean():.3f} m, final {al_err[-1]:.3f} m")
+    scale = est_moved / max(moved, 1e-6)
+    if est_moved < 0.2 * moved:
+        print("VERDICT: RTAB-Map barely moved - odometry is not tracking (features/depth/IMU input issue).")
+        rc = 1
+    elif raw_err.mean() < 0.15 * max(moved, 1.0):
+        print("VERDICT: OK - RTAB-Map tracks the simulated flight.")
+        rc = 0
+    elif al_err.mean() < 0.15 * max(moved, 1.0):
+        print("VERDICT: tracking works but the output frame is rotated -> frame-convention problem "
+              "(local transform). Send me this output.")
+        rc = 2
+    else:
+        print(f"VERDICT: poor tracking (scale {scale:.2f}). Send me this output.")
+        rc = 1
+    print("database: slamcheck.db (open it in the RTAB-Map desktop app)")
+    return rc
