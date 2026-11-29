@@ -33,7 +33,7 @@ def check(seconds: float = 30.0, variants: str = "optical") -> int:
     """variants: comma list of IMU modes to try, or 'all' (optical, none, body_flu, body_frd)."""
     from .rtabmap_bridge import RtabmapBridge
     modes = list(RtabmapBridge.IMU_MODES) if variants == "all" else variants.split(",")
-    modes = ["optical", "none", "body_flu", "body_frd"] if variants == "all" else modes
+    modes = ["calib", "none"] if variants == "all" else modes
     results = []
     rc = 1
     for m in modes:
@@ -45,9 +45,10 @@ def check(seconds: float = 30.0, variants: str = "optical") -> int:
         rc = min(rc, r["rc"])
     if len(results) > 1:
         print("\n========== SUMMARY ==========")
-        print(f"{'imu mode':10s} {'raw err':>8s} {'aligned':>8s} {'scale':>6s}  fitted rotation (r,p,y deg)  verdict")
+        print(f"{'imu mode':10s} {'raw err':>8s} {'aligned':>8s} {'scale':>6s}  {'rotation (r,p,y)':18s} {'verdict':14s} best output")
         for m, r in results:
-            print(f"{m:10s} {r['raw']:8.2f} {r['aligned']:8.2f} {r['scale']:6.2f}  {str(r['rpy']):27s}  {r['verdict']}")
+            print(f"{m:10s} {r['raw']:8.2f} {r['aligned']:8.2f} {r['scale']:6.2f}  {str(r['rpy']):18s} "
+                  f"{r['verdict']:14s} {r.get('best')} ({r.get('best_err')} m)")
     return rc
 
 
@@ -79,6 +80,7 @@ def _check_one(seconds: float, imu_mode: str):
     br = RtabmapBridge(core, db_path=f"slamcheck_{imu_mode}.db", imu_mode=imu_mode)
     p0, R0 = core.pos.copy(), core.R.copy()
     gt_d, est_d = [], []
+    cand = {"slam": [], "odom": [], "slam_fixed": [], "odom_fixed": []}
     t0, last_print = core.t, -10.0
     try:
         while core.t - t0 < seconds:
@@ -86,7 +88,7 @@ def _check_one(seconds: float, imu_mode: str):
             # 5 s forward, then a slow forward arc: translation first makes frame errors obvious
             yaw = 0.0 if t < 5 else 0.25
             core.fc.set_velocity_body_frd(0.35, 0.0, 0.05 * math.sin(t / 3), yaw)
-            core.step(0.1)
+            core.step(1 / 15)                              # 15 fps like a real VIO pipeline
             b = core.oak.capture()
             d = emulate_depth(b.gt_depth, b.left, core.oak_spec, core.rng)
             T = br.update(core, b, d, core.pop_imu())
@@ -96,6 +98,11 @@ def _check_one(seconds: float, imu_mode: str):
             e = br.raw[:3, 3].copy()                      # RTAB-Map raw (map = take-off base frame)
             gt_d.append(g)
             est_d.append(e)
+            for k, src in (("slam", br.last_map_T_base), ("odom", br.last_odom)):
+                if src is None:
+                    src = np.eye(4)
+                cand[k].append(src[:3, 3].copy())
+                cand[k + "_fixed"].append(br.fixed(src)[:3, 3].copy())
             if t - last_print >= 3:
                 last_print = t
                 print(f"t={t:5.1f}s odom={br.n_odom:4d} slam={br.n_slam:4d}  true={np.round(g, 2)}  "
@@ -108,6 +115,13 @@ def _check_one(seconds: float, imu_mode: str):
         return {"rc": 1, "raw": float("nan"), "aligned": float("nan"), "scale": 0.0, "rpy": None,
                 "verdict": "no pose"}
     G, E = np.array(gt_d), np.array(est_d)
+    print("\noutput candidates (mean position error vs truth):")
+    cand_err = {}
+    for k, v in cand.items():
+        cand_err[k] = float(np.linalg.norm(G - np.array(v), axis=1).mean())
+        print(f"  {k:11s} {cand_err[k]:.3f} m   end={np.round(np.array(v)[-1], 2)}")
+    best = min(cand_err, key=cand_err.get)
+    print(f"  best: {best}  (true end {np.round(G[-1], 2)})")
     raw_err = np.linalg.norm(G - E, axis=1)
     moved = float(np.linalg.norm(G[-1]))
     est_moved = float(np.linalg.norm(E[-1]))
@@ -129,4 +143,5 @@ def _check_one(seconds: float, imu_mode: str):
         verdict, rc = "poor", 1
     print(f"VERDICT ({imu_mode}): {verdict}   database: slamcheck_{imu_mode}.db")
     return {"rc": rc, "raw": float(raw_err.mean()), "aligned": float(al_err.mean()), "scale": round(scale, 2),
-            "rpy": tuple(round(v) for v in _rpy(R)), "verdict": verdict}
+            "rpy": tuple(round(v) for v in _rpy(R)), "verdict": verdict, "best": best,
+            "best_err": round(cand_err[best], 3)}

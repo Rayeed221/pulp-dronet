@@ -44,10 +44,13 @@ def _quat_to_R(qx, qy, qz, qw) -> np.ndarray:
 class RtabmapBridge(SlamBackend):
     name = "rtabmap"
 
-    IMU_MODES = ("optical", "body_flu", "body_frd", "none")
+    IMU_MODES = ("calib", "optical", "body_flu", "body_frd", "none")
+    # Rotation base_link -> camera optical (ROS convention); see slamcheck: RTAB-Map's output
+    # turned out to have this rotation applied a second time, so `fix` undoes it.
+    R_BO = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
 
     def __init__(self, core, db_path: Optional[str] = None, params: Optional[dict] = None,
-                 log=print, imu_mode: str = "optical"):
+                 log=print, imu_mode: str = "calib", output_fix: str = "slam_fixed"):
         import depthai as dai
         if getattr(dai, "IS_SIMULATED", False):
             raise RuntimeError("rtabmap backend needs the real depthai package, but `depthai` "
@@ -60,6 +63,8 @@ class RtabmapBridge(SlamBackend):
         if imu_mode not in self.IMU_MODES:
             raise ValueError(f"imu_mode must be one of {self.IMU_MODES}")
         self.imu_mode = imu_mode
+        self.output_fix = output_fix          # slam | odom | slam_fixed | odom_fixed
+        self.R_imu_from_cam = np.eye(3)
         spec = core.oak_spec
         self.W, self.H = spec.width, spec.height
         self.K = [[spec.fx, 0.0, (self.W - 1) / 2.0], [0.0, spec.fx, (self.H - 1) / 2.0], [0.0, 0.0, 1.0]]
@@ -87,6 +92,8 @@ class RtabmapBridge(SlamBackend):
             cb = self.device.getCalibration()
             Kd = np.array(cb.getCameraIntrinsics(B, self.W, self.H))
             Ri = np.array(cb.getImuToCameraExtrinsics(B, False))
+            # Ri maps IMU coordinates -> CAM_B optical; samples must be expressed in the IMU frame
+            self.R_imu_from_cam = Ri[:3, :3].T
             self.calib_readback = {"fx": round(float(Kd[0, 0]), 2), "cx": round(float(Kd[0, 2]), 2),
                                    "cy": round(float(Kd[1, 2]), 2),
                                    "baseline_cm": round(float(cb.getBaselineDistance(C, B)), 2),
@@ -102,7 +109,8 @@ class RtabmapBridge(SlamBackend):
         base = {"RGBD/CreateOccupancyGrid": "true", "Grid/3D": "true",
                 "Rtabmap/SaveWMState": "true", "Grid/RangeMax": "6"}
         base.update(params or {})
-        odom.setParams({"Odom/ResetCountdown": "1"})
+        # no "Odom/ResetCountdown": a reset snaps the pose back to the origin (seen in slamcheck)
+        odom.setParams({})
         slam.setParams(base)
         if db_path:
             slam.setDatabasePath(str(Path(db_path).resolve()))
@@ -163,8 +171,11 @@ class RtabmapBridge(SlamBackend):
         if self.imu_mode == "none":
             return
         for t, a, g in samples:
-            if self.imu_mode == "optical":              # body FLU -> camera optical (x r, y d, z f)
+            if self.imu_mode in ("optical", "calib"):   # body FLU -> camera optical (x r, y d, z f)
                 ao, go = (-a[1], -a[2], a[0]), (-g[1], -g[2], g[0])
+                if self.imu_mode == "calib":            # -> the IMU frame the device calibration declares
+                    ao = tuple(self.R_imu_from_cam @ np.array(ao))
+                    go = tuple(self.R_imu_from_cam @ np.array(go))
             elif self.imu_mode == "body_frd":
                 ao, go = (a[0], -a[1], -a[2]), (g[0], -g[1], -g[2])
             else:                                       # body_flu: as simulated
@@ -217,11 +228,20 @@ class RtabmapBridge(SlamBackend):
                 self.grid_origin = (float(md.minX), float(md.minY))
             except Exception:
                 pass
-        T = self.last_map_T_base if self.last_map_T_base is not None else self.last_odom
-        if T is None:
+        src = self.last_odom if self.output_fix.startswith("odom") else self.last_map_T_base
+        if src is None:
+            src = self.last_odom if self.last_odom is not None else self.last_map_T_base
+        if src is None:
             return None
+        T = self.fixed(src) if self.output_fix.endswith("fixed") else src
         self.raw = T
         return self.world_T_map @ self.align @ T
+
+    def fixed(self, T: np.ndarray) -> np.ndarray:
+        """Undo the extra base->optical rotation found in RTAB-Map's output."""
+        C = np.eye(4)
+        C[:3, :3] = self.R_BO.T
+        return C @ T @ C.T
 
     def info(self):
         return {"odom_msgs": self.n_odom, "slam_msgs": self.n_slam}

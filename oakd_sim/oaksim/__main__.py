@@ -283,7 +283,7 @@ def main(argv=None):
     c = sub.add_parser("slamcheck", help="test DepthAI RTABMapVIO/SLAM with simulated frames (OAK needed)")
     c.add_argument("--seconds", type=float, default=25)
     c.add_argument("--imu", default="all",
-                   help="IMU frame(s) to try: all | optical | none | body_flu | body_frd (comma list ok)")
+                   help="IMU frame(s) to try: all (=calib,none) | calib | optical | none | body_flu | body_frd")
     c.set_defaults(fn=_cmd_slamcheck)
 
     a = ap.parse_args(argv)
