@@ -51,6 +51,7 @@ class SimCore:
         self.wind_std = wind
         self._wind = np.zeros(3)
         self.collisions: list[dict] = []
+        self.contact_time = 0.0
         self._last_hit_t = -1.0
         self.oak = OakRig(self.model, self.data, self.oak_spec, self.rng) if render else None
         if self.oak is not None:
@@ -60,6 +61,10 @@ class SimCore:
         self._tlock = threading.Lock()
         self._telem = None
         self._next_telem = 0.0
+        import collections
+        self.imu_rate = 200.0
+        self._next_imu = 0.0
+        self._imu_buf = collections.deque(maxlen=4000)   # (t, accel_flu, gyro_flu)
         self._next_ctrl = 0.0
         self._wall_t0 = None
         self._sim_t0 = 0.0
@@ -134,9 +139,15 @@ class SimCore:
             mine = g1 if g1 in self.drone_geoms else g2
             if other == self.floor_id and mine in self.skids:
                 continue
-            if self.t - self._last_hit_t < 0.5:
+            # one event per impact: continuous contact (scraping / resting against something)
+            # only adds to contact_time
+            same = other == getattr(self, "_last_hit_geom", None)
+            if self.t - self._last_hit_t < 1.0 and same or self.t - self._last_hit_t < 0.3:
+                self.contact_time += self.t - self._last_hit_t
+                self._last_hit_t = self.t
                 return
             self._last_hit_t = self.t
+            self._last_hit_geom = other
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, other) or "?"
             self.collisions.append({"t": round(self.t, 2), "with": name,
                                     "pos": [round(v, 2) for v in self.pos],
@@ -169,6 +180,11 @@ class SimCore:
                 with self._tlock:
                     self._telem = snap
                 self._next_telem = d.time + 0.02
+            if d.time >= self._next_imu:
+                a = d.sensordata[self.accel_adr:self.accel_adr + 3] + self.rng.normal(0, 0.03, 3)
+                g = d.sensordata[self.gyro_adr:self.gyro_adr + 3] + self.rng.normal(0, 0.002, 3)
+                self._imu_buf.append((float(d.time), a.tolist(), g.tolist()))
+                self._next_imu = max(self._next_imu + 1.0 / self.imu_rate, d.time)
 
     def step_realtime(self, max_chunk: float = 0.05) -> float:
         """Advance sim time to match wall-clock; returns real-time factor."""
@@ -184,6 +200,12 @@ class SimCore:
             self.step(min(lag, max_chunk))
         elapsed = now - self._wall_t0
         return (self.t - self._sim_t0) / elapsed if elapsed > 0 else 1.0
+
+    def pop_imu(self) -> list:
+        """IMU samples since the last call: [(t, accel_flu[3], gyro_flu[3]), ...] in the body frame."""
+        out = list(self._imu_buf)
+        self._imu_buf.clear()
+        return out
 
     def nearest_obstacle(self) -> float:
         """Ground-truth clearance from drone centre to the closest non-drone geom (m)."""

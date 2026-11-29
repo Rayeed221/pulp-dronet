@@ -11,4 +11,4 @@ if _root not in _sys.path:
 
 from oaksim.sim_dai import *            # noqa: F401,F403
 from oaksim.sim_dai import (__version__, IS_SIMULATED, node, Pipeline, Device,  # noqa: F401
-                            ImgFrame, NNData, CameraBoardSocket, MessageQueue)
+                            ImgFrame, NNData, CameraBoardSocket, MessageQueue, IMUSensor, IMUData)

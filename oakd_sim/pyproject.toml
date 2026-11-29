@@ -7,7 +7,7 @@ name = "oaksim"
 version = "0.1.0"
 description = "Drone + OAK-D Lite simulator (MuJoCo) with a depthai-compatible virtual camera"
 requires-python = ">=3.10"
-dependencies = ["mujoco>=3.2", "numpy", "opencv-python", "onnxruntime", "pymavlink", "pyyaml"]
+dependencies = ["mujoco>=3.2", "numpy", "opencv-python", "onnxruntime", "pymavlink", "pyyaml", "scipy"]
 
 [project.scripts]
 oaksim = "oaksim.__main__:main"

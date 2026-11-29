@@ -154,6 +154,55 @@ class NNData:
         return f"NNData({ {k: v.shape for k, v in self._tensors.items()} }, seq={self._seq})"
 
 
+class IMUSensor(enum.IntEnum):
+    ACCELEROMETER_RAW = 0
+    ACCELEROMETER = 1
+    LINEAR_ACCELERATION = 2
+    GRAVITY = 3
+    GYROSCOPE_RAW = 4
+    GYROSCOPE_CALIBRATED = 5
+    GYROSCOPE_UNCALIBRATED = 6
+    MAGNETOMETER_RAW = 7
+    ROTATION_VECTOR = 8
+    GAME_ROTATION_VECTOR = 9
+
+
+class _IMUReport:
+    def __init__(self, x, y, z, t, seq):
+        self.x, self.y, self.z = float(x), float(y), float(z)
+        self._t, self.sequence = t, seq
+        self.accuracy = 3
+
+    def getTimestamp(self) -> timedelta:
+        return timedelta(seconds=self._t)
+
+    getTimestampDevice = getTimestamp
+
+    def getSequenceNum(self) -> int:
+        return self.sequence
+
+
+class IMUPacket:
+    def __init__(self, accel=None, gyro=None):
+        self.acceleroMeter = accel
+        self.gyroscope = gyro
+        self.magneticField = None
+        self.rotationVector = None
+
+
+class IMUData:
+    """Samples are in the OAK camera optical frame (x right, y down, z forward), m/s^2 and rad/s."""
+
+    def __init__(self, packets, seq, t):
+        self.packets, self._seq, self._t = packets, seq, t
+
+    def getSequenceNum(self) -> int:
+        return self._seq
+
+    def getTimestamp(self) -> timedelta:
+        return timedelta(seconds=self._t)
+
+
 # ---------------------------------------------------------------------------
 # queues and ports
 # ---------------------------------------------------------------------------
@@ -620,7 +669,37 @@ class _StereoConfig:
         return lambda *a, **k: self
 
 
+class IMU(_Node):
+    def __init__(self, pipeline):
+        super().__init__(pipeline)
+        self.out = Output(self, "out")
+        self._batch = 1
+        self._seq = 0
+
+    def enableIMUSensor(self, sensors, rate=200):
+        pass
+
+    def setBatchReportThreshold(self, n):
+        self._batch = max(1, int(n))
+
+    def setMaxBatchReports(self, n):
+        pass
+
+    def _feed(self, bundle: dict) -> None:
+        samples = (bundle.get("imu") or {}).get("samples") or []
+        pk = []
+        for t, a, g in samples:
+            pk.append(IMUPacket(_IMUReport(*a, t, self._seq), _IMUReport(*g, t, self._seq)))
+            self._seq += 1
+            if len(pk) >= self._batch:
+                self.out._emit(IMUData(pk, self._seq, t))
+                pk = []
+        if pk:
+            self.out._emit(IMUData(pk, self._seq, pk[-1].acceleroMeter._t))
+
+
 class node:                               # noqa: N801 - mirrors depthai.node
+    IMU = IMU
     Camera = Camera
     ImageManip = ImageManip
     NeuralNetwork = NeuralNetwork
@@ -662,11 +741,14 @@ class Pipeline:
 
     def _rx(self):
         cams = [n for n in self._nodes if isinstance(n, Camera)]
+        imus = [n for n in self._nodes if isinstance(n, IMU)]
         cams.sort(key=lambda c: 0 if c.socket == CameraBoardSocket.CAM_B else 1)
         try:
             while self._running:
                 b = self._link.recv()
                 self.frames_received += 1
+                for i in imus:
+                    i._feed(b)
                 for c in cams:
                     c._feed(b)
         except (ConnectionError, OSError) as exc:

@@ -19,6 +19,8 @@ def preview(sc: Scenario, out_png: Path, base_dir: Optional[Path] = None) -> Pat
     import cv2
     import mujoco
     xml, info = build_world(sc, base_dir=base_dir)
+    if sc.template == "building":
+        return _preview_building(sc, out_png, base_dir)
     long = sc.template in ("corridor", "dhaka_alley")
     span = (sc.corridor_length + 4 if long else max(sc.size)) * 1.05
     cx = sc.spawn[0] + sc.corridor_length / 2 - 2 if long else 0.0
@@ -45,6 +47,41 @@ def preview(sc: Scenario, out_png: Path, base_dir: Optional[Path] = None) -> Pat
     out_png = Path(out_png)
     cv2.imwrite(str(out_png), img)
     return out_png
+
+
+def _preview_building(sc: Scenario, out_png: Path, base_dir=None) -> Path:
+    """Cut-away isometric view (roof, slabs and one facade hidden) + a view up the stairs."""
+    import cv2
+    import mujoco
+    from .building import FLIGHT_X0, CORR_HALF, STAIR_W
+    xml, info = build_world(sc, base_dir=base_dir)
+    B = info["building"]
+    L, Htot = B["length"], B["floors"] * B["floor_height"]
+    cams = (f'<camera name="iso" pos="{L / 2:.1f} {-(L * 0.9 + 6):.1f} {Htot + L * 0.45:.1f}" '
+            f'xyaxes="1 0 0 0 0.5 0.87" fovy="50"/>'
+            f'<camera name="stairs" pos="{FLIGHT_X0 - 0.9:.2f} {CORR_HALF + STAIR_W / 4:.2f} 1.0" '
+            f'xyaxes="0 -1 0 0.45 0 0.9" fovy="75"/>')
+    xml = xml.replace("<worldbody>", "<worldbody>\n    " + cams)
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    r = mujoco.Renderer(m, 480, 800)
+    opt = mujoco.MjvOption()
+    opt.geomgroup[2] = 0
+    r.update_scene(d, camera="iso", scene_option=opt)
+    iso = r.render()[..., ::-1].copy()
+    r2 = mujoco.Renderer(m, 480, 400)
+    r2.update_scene(d, camera="stairs")
+    st = r2.render()[..., ::-1].copy()
+    r.close(); r2.close()
+    img = np.hstack([iso, st])
+    vs = ", ".join(f"F{v['floor']} {v['room_name']}" for v in B["victims"])
+    cv2.putText(img, f"{sc.name}: {B['floors']} floors, {B['kind']}, damage {sc.damage}", (10, 26),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+    cv2.putText(img, f"victims: {vs}"[:110], (10, 470), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+    cv2.putText(img, "view up the stairwell", (810, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+    cv2.imwrite(str(out_png), img)
+    return Path(out_png)
 
 
 _PROMPT = """You design test worlds for a small indoor/outdoor drone simulator.

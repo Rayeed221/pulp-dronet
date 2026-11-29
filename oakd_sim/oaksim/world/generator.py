@@ -21,7 +21,7 @@ from typing import Optional
 from ..drone.model import DroneSpec, drone_mjcf
 from ..oak.spec import OakSpec
 
-TEMPLATES = ("empty", "room", "corridor", "forest", "warehouse", "dhaka_alley")
+TEMPLATES = ("empty", "room", "corridor", "forest", "warehouse", "dhaka_alley", "building")
 
 
 @dataclass
@@ -42,6 +42,14 @@ class Scenario:
     meshes: list = field(default_factory=list)    # [{file, pos, euler, scale, texture}]
     corridor_width: float = 2.4
     corridor_length: float = 24.0
+    # --- template "building" (multi-storey search & rescue) ---
+    floors: int = 3
+    floor_height: float = 3.0
+    building_length: float = 20.0
+    building_width: float = 10.0
+    building_kind: str = "apartment"      # apartment | office
+    victims: int = 3
+    damage: float = 0.3                   # 0 intact .. 1 heavily damaged
 
     # -- io ---------------------------------------------------------------------
     @classmethod
@@ -87,6 +95,19 @@ class Scenario:
             raise ValueError("obstacle_count must be 0-400")
         if self.lighting not in ("random", "bright", "dim", "dark"):
             raise ValueError("lighting must be random|bright|dim|dark")
+        if self.template == "building":
+            if not (1 <= self.floors <= 8):
+                raise ValueError("floors must be 1-8")
+            if not (2.6 <= self.floor_height <= 4.5):
+                raise ValueError("floor_height must be 2.6-4.5 m")
+            if not (10 <= self.building_length <= 60 and 7 <= self.building_width <= 20):
+                raise ValueError("building_length 10-60 m, building_width 7-20 m")
+            if self.building_kind not in ("apartment", "office"):
+                raise ValueError("building_kind must be apartment|office")
+            if not (0 <= self.victims <= 20 and 0.0 <= self.damage <= 1.0):
+                raise ValueError("victims 0-20, damage 0-1")
+            if tuple(self.spawn) == (0.0, 0.0, 0.0):
+                self.spawn = (-2.5, 0.0, 0.0)       # outside the entrance, facing in
         self.size = (float(sx), float(sy))
         self.spawn = tuple(float(v) for v in self.spawn)
         if len(self.spawn) != 3:
@@ -103,6 +124,8 @@ class _Builder:
         self.objects: list[dict] = []    # metadata: name, kind, pos, radius (for eval / describe)
         self._mat = 0
         self._n = 0
+        self.building = None
+        self.extra_lights: list[tuple] = []
 
     # -- materials --------------------------------------------------------------
     def material(self, base=None, kind=None, repeat=(2, 2)) -> str:
@@ -356,8 +379,14 @@ def _dhaka_alley(b: _Builder):
                   euler=(0.3, 0.5, 0), rgba="0.95 0.8 0.1 1", label="kite stuck on a wire")
 
 
+def _building(b: "_Builder"):
+    from .building import build_building
+    build_building(b)
+
+
 _TEMPLATE_FN = {"room": _room, "corridor": _corridor, "forest": _forest,
-                "warehouse": _warehouse, "dhaka_alley": _dhaka_alley, "empty": lambda b: None}
+                "warehouse": _warehouse, "dhaka_alley": _dhaka_alley, "empty": lambda b: None,
+                "building": _building}
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +405,10 @@ def _lights(b: _Builder) -> str:
         lights.append(f'<light name="lamp{i}" pos="{lx:.2f} {ly:.2f} {b.sc.height - 0.2:.2f}" '
                       f'dir="0 0 -1" diffuse="{level*0.4:.2f} {level*0.4:.2f} {level*0.35:.2f}" '
                       f'attenuation="1 0.1 0.02" cutoff="70" castshadow="false"/>')
+    for i, (lx, ly, lz) in enumerate(b.extra_lights[:6]):
+        lights.append(f'<light name="room{i}" pos="{lx:.2f} {ly:.2f} {lz:.2f}" dir="0 0 -1" '
+                      f'diffuse="{level*0.35:.2f} {level*0.35:.2f} {level*0.3:.2f}" attenuation="1 0.15 0.03" '
+                      f'cutoff="85" castshadow="false"/>')
     b.ambient = amb
     return "\n    ".join(lights)
 
@@ -433,6 +466,8 @@ def build_world(sc: Scenario, drone: Optional[DroneSpec] = None, oak: Optional[O
     sx, sy, yaw = sc.spawn
     body, actuators, sensors = drone_mjcf(drone, oak, pos=(sx, sy, 0.08), yaw_deg=yaw)
     ext = max(sc.size) + (sc.corridor_length if sc.template in ("corridor", "dhaka_alley") else 0)
+    if sc.template == "building":
+        ext = max(ext, sc.building_length + 10)
     fog = (f'<map fogstart="{ext/4:.1f}" fogend="{ext:.1f}"/>' if sc.fog else "")
     xml = f"""<mujoco model="oaksim_{sc.name}">
   <compiler angle="radian" inertiafromgeom="false" autolimits="true"/>
@@ -459,6 +494,8 @@ def build_world(sc: Scenario, drone: Optional[DroneSpec] = None, oak: Optional[O
   </sensor>
 </mujoco>"""
     info = {"scenario": asdict(sc), "objects": b.objects}
+    if b.building is not None:
+        info["building"] = b.building
     return xml, info
 
 

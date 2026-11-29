@@ -170,14 +170,22 @@ class TestEndToEnd:
         ep = MavlinkEndpoint(port, core.fc, core.telemetry)
         ep.start()
         stop = threading.Event()
-        th = threading.Thread(target=lambda: [core.step_realtime() or time.sleep(0.002)
-                                              for _ in iter(lambda: stop.is_set(), True)], daemon=True)
+        def physics():
+            while not stop.is_set():
+                core.step_realtime()
+                time.sleep(0.002)
+
+        th = threading.Thread(target=physics, daemon=True)
         th.start()
         c = mavutil.mavlink_connection(f"tcp:127.0.0.1:{port}", source_system=255)
         assert c.wait_heartbeat(timeout=5)
+        time.sleep(1.0)                         # let the drone settle on its skids
         c.set_mode("GUIDED")
-        c.arducopter_arm()
-        c.motors_armed_wait()
+        t_arm = time.time()
+        while not core.fc.s.armed and time.time() - t_arm < 10:
+            c.arducopter_arm()
+            time.sleep(0.5)
+        assert core.fc.s.armed
         c.mav.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 0, 1.0)
         t0 = time.time()
         alt = 0

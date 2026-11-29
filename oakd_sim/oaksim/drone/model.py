@@ -27,6 +27,7 @@ class DroneSpec:
     drag_lin: float = 0.25                  # N per (m/s)
     battery_cells: int = 4                  # LiFePO4 4S
     battery_mah: float = 2200.0
+    led: float = 0.6                        # onboard forward LED intensity (0 = off)
 
     @property
     def max_thrust(self) -> float:
@@ -48,6 +49,9 @@ def drone_mjcf(d: DroneSpec, oak: OakSpec, pos=(0, 0, 0.12), yaw_deg: float = 0.
                     f'size="0.008" rgba="0.15 0.15 0.15 1" mass="0"/>')
         props.append(f'<geom name="prop{i}" type="cylinder" pos="{sx*a:.4f} {sy*a:.4f} 0.02" '
                      f'size="{d.prop_radius} 0.004" rgba="{0.8 if sx>0 else 0.2} 0.3 0.3 0.35" mass="0"/>')
+    led = (f'<light name="led" pos="0.12 0 0.03" dir="1 0 -0.15" diffuse="{d.led} {d.led} {d.led*0.95:.2f}" '
+           f'specular="0 0 0" cutoff="45" exponent="4" attenuation="1 0.25 0.06" castshadow="false"/>'
+           if d.led > 0 else "")
     body = f"""
     <body name="drone" pos="{pos[0]} {pos[1]} {pos[2]}" quat="{quat}">
       <freejoint name="drone_free"/>
@@ -66,6 +70,7 @@ def drone_mjcf(d: DroneSpec, oak: OakSpec, pos=(0, 0, 0.12), yaw_deg: float = 0.
         <camera name="cam_rgb"   pos="0.0095 0 0" xyaxes="{cam_axes}" fovy="{oak.rgb_fovy_deg:.4f}"/>
       </body>
       <camera name="chase" pos="-1.2 0 0.45" xyaxes="0 -1 0 0.35 0 1" mode="track"/>
+      {led}
     </body>"""
     T, rp, yw = d.max_thrust, d.max_torque_rp, d.max_torque_yaw
     actuators = f"""

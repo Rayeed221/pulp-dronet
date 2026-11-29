@@ -1,0 +1,199 @@
+"""
+DepthAI v3 RTABMapVIO + RTABMapSLAM driven by the simulator.
+
+How it works
+  * Uses the REAL `depthai` package (run the SAR mission in the simulator process, not
+    through `oaksim drone`, so `import depthai` is the real library).
+  * The RTAB-Map nodes are host nodes, but on start-up they read the camera calibration
+    from the pipeline's device (verified: with no device, RTABMapVIO::initialize crashes
+    in DeviceBase::getCalibration). So an OAK must be plugged in - it only provides
+    calibration; all images and IMU come from the simulator.
+  * To make the device calibration match the simulated camera exactly, the bridge reads
+    the device calibration and overrides - for this session only, nothing is flashed -
+    CAM_B/CAM_C intrinsics (sim pinhole, no distortion), the 7.5 cm baseline and
+    IMU->CAM_B extrinsics (identity: the sim IMU is reported in the camera optical frame).
+  * The internal Sync sub-nodes are switched to run on the host.
+  * The local transform base_link -> camera optical frame is set from the OAK mount on the
+    drone, so RTAB-Map's output is the drone body pose (ROS: x fwd, y left, z up = FLU).
+
+Outputs used: slam.transform (map->base with loop closures), odom.transform (VIO only),
+slam.occupancyGridMap (2-D grid image). The .db file can be opened in RTAB-Map's
+desktop viewer (`--rtabmap-db mission.db`).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from .base import SlamBackend, T_from, rot_rpy
+
+
+def _quat_to_R(qx, qy, qz, qw) -> np.ndarray:
+    x, y, z, w = qx, qy, qz, qw
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+class RtabmapBridge(SlamBackend):
+    name = "rtabmap"
+
+    def __init__(self, core, db_path: Optional[str] = None, params: Optional[dict] = None,
+                 log=print):
+        import depthai as dai
+        if getattr(dai, "IS_SIMULATED", False):
+            raise RuntimeError("rtabmap backend needs the real depthai package, but `depthai` "
+                               "resolves to the sim shim. Run `python -m oaksim sar ...` directly, "
+                               "not through `oaksim drone`.")
+        for n in ("RTABMapVIO", "RTABMapSLAM"):
+            if not hasattr(dai.node, n):
+                raise RuntimeError(f"this depthai build ({dai.__version__}) has no node.{n}")
+        self.dai, self.log, self.core = dai, log, core
+        spec = core.oak_spec
+        self.W, self.H = spec.width, spec.height
+        self.K = [[spec.fx, 0.0, (self.W - 1) / 2.0], [0.0, spec.fx, (self.H - 1) / 2.0], [0.0, 0.0, 1.0]]
+
+        devs = dai.Device.getAllAvailableDevices()
+        if not devs:
+            raise RuntimeError("RTAB-Map nodes need an OAK connected (calibration source). "
+                               "Plug in the OAK-D Lite or use --slam simvio.")
+        self.device = dai.Device()
+        calib = self.device.readCalibration()
+        B, C = dai.CameraBoardSocket.CAM_B, dai.CameraBoardSocket.CAM_C
+        I3 = [[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]]
+        for sock in (B, C):
+            calib.setCameraIntrinsics(sock, self.K, self.W, self.H)
+            calib.setDistortionCoefficients(sock, [0.0] * 14)
+        calib.setCameraExtrinsics(B, C, I3, [-spec.baseline_m * 100.0, 0.0, 0.0],
+                                  [-spec.baseline_m * 100.0, 0.0, 0.0])
+        calib.setImuExtrinsics(B, I3, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+        calib.setStereoLeft(B, I3)
+        calib.setStereoRight(C, I3)
+        self.device.setCalibration(calib)          # session only - never flashed
+        log(f"[rtabmap] calibration source: {self.device.getDeviceName()} (overridden to sim camera)")
+
+        p = dai.Pipeline(self.device)
+        odom = p.create(dai.node.RTABMapVIO)
+        slam = p.create(dai.node.RTABMapSLAM)
+        base = {"RGBD/CreateOccupancyGrid": "true", "Grid/3D": "true",
+                "Rtabmap/SaveWMState": "true", "Grid/RangeMax": "6"}
+        base.update(params or {})
+        odom.setParams({"Odom/ResetCountdown": "1"})
+        slam.setParams(base)
+        if db_path:
+            slam.setDatabasePath(str(Path(db_path).resolve()))
+            slam.setSaveDatabaseOnClose(True)
+        # base_link -> camera optical (ROS convention: roll=-90, yaw=-90), plus mount pitch
+        mx, my, mz = spec.mount_pos
+        lt = dai.TransformData(mx + 0.0095, my + spec.baseline_m / 2, mz,
+                               -math.pi / 2 - math.radians(spec.mount_pitch_deg), 0.0, -math.pi / 2)
+        odom.setLocalTransform(lt)
+        slam.setLocalTransform(lt)
+        odom.transform.link(slam.odom)
+        odom.passthroughRect.link(slam.rect)
+        odom.passthroughDepth.link(slam.depth)
+        self.q_rect = odom.rect.createInputQueue()
+        self.q_depth = odom.depth.createInputQueue()
+        self.q_imu = odom.imu.createInputQueue()
+        self.q_odom = odom.transform.createOutputQueue(8, False)
+        self.q_slam = slam.transform.createOutputQueue(8, False)
+        self.q_grid = slam.occupancyGridMap.createOutputQueue(2, False)
+        for n in p.getAllNodes():
+            if n.getName() == "Sync" and hasattr(n, "setRunOnHost"):
+                n.setRunOnHost(True)
+        p.start()
+        self.pipeline = p
+        self.seq = 0
+        self.imu_seq = 0
+        self.last_map_T_base: Optional[np.ndarray] = None
+        self.last_odom: Optional[np.ndarray] = None
+        self.grid = None
+        self.world_T_map = T_from(core.R, core.pos)     # map frame = take-off body pose
+        self.n_slam = self.n_odom = 0
+        log("[rtabmap] RTABMapVIO -> RTABMapSLAM running on host")
+
+    # ------------------------------------------------------------------
+    def _ts(self, t: float):
+        ts = self.dai.Timestamp()
+        ts.sec, ts.nsec = int(t), int((t - int(t)) * 1e9)
+        return ts
+
+    def _frame(self, img: np.ndarray, typ, t: float):
+        dai = self.dai
+        f = dai.ImgFrame()
+        f.setCvFrame(img, typ)
+        f.setTimestamp(timedelta(seconds=t))
+        f.setTimestampDevice(timedelta(seconds=t))
+        f.setSequenceNum(self.seq)
+        tf = dai.ImgTransformation(self.W, self.H)
+        tf.setIntrinsicMatrix(self.K)
+        tf.setSourceSize(self.W, self.H)
+        f.setTransformation(tf)
+        return f
+
+    def _send_imu(self, samples: list) -> None:
+        dai = self.dai
+        for t, a, g in samples:                         # body FLU -> camera optical
+            ao, go = (-a[1], -a[2], a[0]), (-g[1], -g[2], g[0])
+            pk = dai.IMUPacket()
+            for rep, v in ((pk.acceleroMeter, ao), (pk.gyroscope, go)):
+                rep.x, rep.y, rep.z = (float(c) for c in v)
+                rep.timestamp = self._ts(t)
+                rep.tsDevice = self._ts(t)
+                rep.sequence = self.imu_seq
+            m = dai.IMUData()
+            m.packets = [pk]
+            m.setTimestamp(timedelta(seconds=t))
+            m.setTimestampDevice(timedelta(seconds=t))
+            m.setSequenceNum(self.imu_seq)
+            self.imu_seq += 1
+            self.q_imu.send(m)
+
+    @staticmethod
+    def _T(td) -> np.ndarray:
+        tr = td.getTranslation()
+        q = td.getQuaternion()
+        return T_from(_quat_to_R(q.qx, q.qy, q.qz, q.qw), [tr.x, tr.y, tr.z])
+
+    def update(self, core, bundle, depth_mm, imu):
+        dai = self.dai
+        self._send_imu(imu)
+        t = bundle.t
+        self.q_rect.send(self._frame(bundle.left, dai.ImgFrame.Type.GRAY8, t))
+        self.q_depth.send(self._frame(depth_mm, dai.ImgFrame.Type.RAW16, t))
+        self.seq += 1
+        deadline = time.time() + 0.05
+        while time.time() < deadline:
+            got = False
+            while self.q_odom.has():
+                self.last_odom = self._T(self.q_odom.get())
+                self.n_odom += 1
+                got = True
+            while self.q_slam.has():
+                self.last_map_T_base = self._T(self.q_slam.get())
+                self.n_slam += 1
+                got = True
+            if got:
+                break
+            time.sleep(0.002)
+        while self.q_grid.has():
+            self.grid = self.q_grid.get().getCvFrame()
+        T = self.last_map_T_base if self.last_map_T_base is not None else self.last_odom
+        if T is None:
+            return None
+        return self.world_T_map @ T
+
+    def info(self):
+        return {"odom_msgs": self.n_odom, "slam_msgs": self.n_slam}
+
+    def close(self):
+        try:
+            self.pipeline.stop()
+        finally:
+            self.device.close()

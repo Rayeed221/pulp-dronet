@@ -67,6 +67,9 @@ def _cmd_world(a):
         sc = Scenario(name=a.name or f"{a.template}_{a.seed}", template=a.template, seed=a.seed,
                       size=(a.size[0], a.size[1]), height=a.height, obstacle_count=a.obstacles,
                       lighting=a.lighting, fog=a.fog, textures=not a.no_textures)
+        if a.template == "building":
+            sc.floors, sc.victims, sc.damage = a.floors, a.victims, a.damage
+            sc.building_kind, sc.building_length, sc.building_width = a.kind, a.length, a.width
         sc.validate()
         out = Path(a.out or f"worlds/{sc.name}.yaml")
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,19 @@ def _cmd_eval(a):
     return 0
 
 
+def _cmd_sar(a):
+    from .sar.mission import run_sar
+    run_sar(Path(a.world), slam=a.slam, minutes=a.minutes, out=Path(a.out) if a.out else None,
+            perception_hz=a.perception_hz, seed=a.seed, viewer=a.viewer, video=a.video,
+            preview=a.preview, rtabmap_db=a.rtabmap_db, cam_pitch_deg=a.cam_pitch, policy=a.policy)
+    return 0
+
+
+def _cmd_slamcheck(a):
+    from .slam.check import check
+    return check(seconds=a.seconds)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="oaksim", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -167,7 +183,13 @@ def main(argv=None):
     wsub = w.add_subparsers(dest="action", required=True)
     wn = wsub.add_parser("new")
     wn.add_argument("--template", default="room",
-                    choices=["empty", "room", "corridor", "forest", "warehouse", "dhaka_alley"])
+                    choices=["empty", "room", "corridor", "forest", "warehouse", "dhaka_alley", "building"])
+    wn.add_argument("--floors", type=int, default=3, help="building only")
+    wn.add_argument("--victims", type=int, default=3, help="building only")
+    wn.add_argument("--damage", type=float, default=0.3, help="building only, 0-1")
+    wn.add_argument("--kind", default="apartment", choices=["apartment", "office"], help="building only")
+    wn.add_argument("--length", type=float, default=20.0, help="building only (m)")
+    wn.add_argument("--width", type=float, default=10.0, help="building only (m)")
     wn.add_argument("--seed", type=int, default=0)
     wn.add_argument("--name")
     wn.add_argument("--size", type=float, nargs=2, default=(10.0, 10.0))
@@ -241,6 +263,26 @@ def main(argv=None):
     e.add_argument("--wind", type=float, default=0.0)
     e.add_argument("--out", default=None)
     e.set_defaults(fn=_cmd_eval)
+
+    q = sub.add_parser("sar", help="search-and-rescue mission in a building (mapping + exploration)")
+    q.add_argument("--world", required=True)
+    q.add_argument("--slam", default="simvio", choices=["gt", "simvio", "rtabmap"],
+                   help="rtabmap = DepthAI v3 RTABMapVIO+RTABMapSLAM (needs an OAK plugged in)")
+    q.add_argument("--minutes", type=float, default=8.0, help="mission time budget")
+    q.add_argument("--out", default=None)
+    q.add_argument("--perception-hz", type=float, default=5.0)
+    q.add_argument("--seed", type=int, default=0)
+    q.add_argument("--cam-pitch", type=float, default=-12.0, help="OAK mount pitch (deg, - = down)")
+    q.add_argument("--viewer", action="store_true")
+    q.add_argument("--video", action="store_true")
+    q.add_argument("--preview", action="store_true", help="live map + camera windows")
+    q.add_argument("--rtabmap-db", default=None, help="save the RTAB-Map database here")
+    q.add_argument("--policy", default=None, help="learned search policy (.npz from train_sar_policy.py)")
+    q.set_defaults(fn=_cmd_sar)
+
+    c = sub.add_parser("slamcheck", help="test DepthAI RTABMapVIO/SLAM with simulated frames (OAK needed)")
+    c.add_argument("--seconds", type=float, default=30)
+    c.set_defaults(fn=_cmd_slamcheck)
 
     a = ap.parse_args(argv)
     return a.fn(a) or 0

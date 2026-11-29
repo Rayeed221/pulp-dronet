@@ -21,6 +21,15 @@ from ..world.generator import Scenario
 from .core import SimCore
 
 
+def imu_to_optical(samples: list) -> list:
+    """Body FLU -> OAK camera optical frame (x right, y down, z forward), the frame sim_dai's
+    IMU node reports in (= an IMU whose extrinsics to CAM_B are identity)."""
+    out = []
+    for t, a, g in samples:
+        out.append([t, [-a[1], -a[2], a[0]], [-g[1], -g[2], g[0]]])
+    return out
+
+
 def _preview(core: SimCore, b) -> None:
     import cv2
     d = emulate_depth(b.gt_depth, b.left, core.oak_spec, core.rng)
@@ -93,6 +102,7 @@ def run_sim(world: Path, viewer: bool = False, preview: bool = False, takeoff: O
             t = core.t
             if t >= next_frame and (oak.clients > 0 or preview):
                 b = core.oak.capture(want_rgb=rgb or oak.want_rgb)
+                b.imu["samples"] = imu_to_optical(core.pop_imu())
                 oak.publish(b)
                 if preview:
                     _preview(core, b)
