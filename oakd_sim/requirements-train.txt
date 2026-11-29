@@ -1,5 +1,6 @@
-# only for training/finetune_dronet.py  (CPU build; use the CUDA index URL if you have an NVIDIA GPU)
---extra-index-url https://download.pytorch.org/whl/cpu
-torch
+# Training extras. GPU build for NVIDIA drivers that support CUDA 12.x (e.g. driver 576.xx):
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.1
+scipy
 onnx
 onnxscript

@@ -93,6 +93,8 @@ def main():
     random.seed(a.seed)
     np.random.seed(a.seed)
     torch.manual_seed(a.seed)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"device: {dev}" + (f" ({torch.cuda.get_device_name(0)})" if dev.type == "cuda" else ""))
 
     rows = []
     for d in a.data + a.extra_data:
@@ -143,6 +145,7 @@ def main():
         st = st.get("state_dict", st) if isinstance(st, dict) else st
         net.load_state_dict({k.replace("module.", ""): v for k, v in st.items()})
         print(f"start weights: {w}")
+    net = net.to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     mse = nn.MSELoss()
@@ -155,6 +158,7 @@ def main():
         with torch.no_grad():
             for i in range(0, len(val), 64):
                 X, Y = batch(val[i:i + 64], False)
+                X, Y = X.to(dev), Y.to(dev)
                 s, c = net(X)
                 se += ((s - Y[:, 0]) ** 2).tolist()
                 p, y = c > 0.5, Y[:, 1] > 0.5
@@ -177,6 +181,7 @@ def main():
         tot = 0.0
         for i in range(0, len(train), a.batch):
             X, Y = batch(train[i:i + a.batch], True)
+            X, Y = X.to(dev), Y.to(dev)
             s, c = net(X)
             loss = mse(s, Y[:, 0]) + nn.functional.binary_cross_entropy(c, Y[:, 1], weight=bce_w(Y[:, 1]))
             opt.zero_grad()
@@ -192,7 +197,7 @@ def main():
             best = score
             torch.save(net.state_dict(), out / "best.pth")
     net.load_state_dict(torch.load(out / "best.pth", map_location="cpu"))
-    net.eval()
+    net = net.cpu().eval()
     onnx_path = out / f"dronet_{a.arch}_ft.onnx"
     torch.onnx.export(net, torch.zeros(1, 1, 200, 200), str(onnx_path), input_names=["input"],
                       output_names=["steer", "coll"], opset_version=12, do_constant_folding=True,
