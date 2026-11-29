@@ -172,9 +172,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     m0 = evaluate()
     print(f"before fine-tuning: {m0}")
-    best = m0["coll_f1"] - m0["steer_rmse"] - m0["false_alarm_rate"]
+    # The start weights are NOT a candidate: when continuing from an earlier round, its
+    # training episodes can land in this val split and inflate its score, so it would
+    # "win" every time and the new data would be thrown away (seen in DAgger round 1).
+    best = -float("inf")
     hist = [{"epoch": 0, **m0}]
-    torch.save(net.state_dict(), out / "best.pth")
     for ep in range(1, a.epochs + 1):
         net.train()
         random.shuffle(train)
