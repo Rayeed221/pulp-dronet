@@ -44,8 +44,10 @@ def _quat_to_R(qx, qy, qz, qw) -> np.ndarray:
 class RtabmapBridge(SlamBackend):
     name = "rtabmap"
 
+    IMU_MODES = ("optical", "body_flu", "body_frd", "none")
+
     def __init__(self, core, db_path: Optional[str] = None, params: Optional[dict] = None,
-                 log=print):
+                 log=print, imu_mode: str = "optical"):
         import depthai as dai
         if getattr(dai, "IS_SIMULATED", False):
             raise RuntimeError("rtabmap backend needs the real depthai package, but `depthai` "
@@ -55,6 +57,9 @@ class RtabmapBridge(SlamBackend):
             if not hasattr(dai.node, n):
                 raise RuntimeError(f"this depthai build ({dai.__version__}) has no node.{n}")
         self.dai, self.log, self.core = dai, log, core
+        if imu_mode not in self.IMU_MODES:
+            raise ValueError(f"imu_mode must be one of {self.IMU_MODES}")
+        self.imu_mode = imu_mode
         spec = core.oak_spec
         self.W, self.H = spec.width, spec.height
         self.K = [[spec.fx, 0.0, (self.W - 1) / 2.0], [0.0, spec.fx, (self.H - 1) / 2.0], [0.0, 0.0, 1.0]]
@@ -77,6 +82,19 @@ class RtabmapBridge(SlamBackend):
         calib.setStereoRight(C, I3)
         self.device.setCalibration(calib)          # session only - never flashed
         log(f"[rtabmap] calibration source: {self.device.getDeviceName()} (overridden to sim camera)")
+        # read back what the host nodes will actually use
+        try:
+            cb = self.device.getCalibration()
+            Kd = np.array(cb.getCameraIntrinsics(B, self.W, self.H))
+            Ri = np.array(cb.getImuToCameraExtrinsics(B, False))
+            self.calib_readback = {"fx": round(float(Kd[0, 0]), 2), "cx": round(float(Kd[0, 2]), 2),
+                                   "cy": round(float(Kd[1, 2]), 2),
+                                   "baseline_cm": round(float(cb.getBaselineDistance(C, B)), 2),
+                                   "imu_to_camB_rotation": np.round(Ri[:3, :3], 3).tolist()}
+            log(f"[rtabmap] device now reports: {self.calib_readback}  (sim fx={spec.fx:.2f})")
+        except Exception as exc:
+            self.calib_readback = {"error": str(exc)}
+            log(f"[rtabmap] could not read calibration back: {exc}")
 
         p = dai.Pipeline(self.device)
         odom = p.create(dai.node.RTABMapVIO)
@@ -142,8 +160,15 @@ class RtabmapBridge(SlamBackend):
 
     def _send_imu(self, samples: list) -> None:
         dai = self.dai
-        for t, a, g in samples:                         # body FLU -> camera optical
-            ao, go = (-a[1], -a[2], a[0]), (-g[1], -g[2], g[0])
+        if self.imu_mode == "none":
+            return
+        for t, a, g in samples:
+            if self.imu_mode == "optical":              # body FLU -> camera optical (x r, y d, z f)
+                ao, go = (-a[1], -a[2], a[0]), (-g[1], -g[2], g[0])
+            elif self.imu_mode == "body_frd":
+                ao, go = (a[0], -a[1], -a[2]), (g[0], -g[1], -g[2])
+            else:                                       # body_flu: as simulated
+                ao, go = tuple(a), tuple(g)
             pk = dai.IMUPacket()
             for rep, v in ((pk.acceleroMeter, ao), (pk.gyroscope, go)):
                 rep.x, rep.y, rep.z = (float(c) for c in v)

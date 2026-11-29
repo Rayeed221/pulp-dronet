@@ -169,7 +169,7 @@ def _cmd_sar(a):
 
 def _cmd_slamcheck(a):
     from .slam.check import check
-    return check(seconds=a.seconds)
+    return check(seconds=a.seconds, variants=a.imu)
 
 
 def main(argv=None):
@@ -281,7 +281,9 @@ def main(argv=None):
     q.set_defaults(fn=_cmd_sar)
 
     c = sub.add_parser("slamcheck", help="test DepthAI RTABMapVIO/SLAM with simulated frames (OAK needed)")
-    c.add_argument("--seconds", type=float, default=30)
+    c.add_argument("--seconds", type=float, default=25)
+    c.add_argument("--imu", default="all",
+                   help="IMU frame(s) to try: all | optical | none | body_flu | body_frd (comma list ok)")
     c.set_defaults(fn=_cmd_slamcheck)
 
     a = ap.parse_args(argv)

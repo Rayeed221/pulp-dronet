@@ -29,7 +29,29 @@ def _rpy(R: np.ndarray):
             math.degrees(math.atan2(R[1, 0], R[0, 0])))
 
 
-def check(seconds: float = 30.0) -> int:
+def check(seconds: float = 30.0, variants: str = "optical") -> int:
+    """variants: comma list of IMU modes to try, or 'all' (optical, none, body_flu, body_frd)."""
+    from .rtabmap_bridge import RtabmapBridge
+    modes = list(RtabmapBridge.IMU_MODES) if variants == "all" else variants.split(",")
+    modes = ["optical", "none", "body_flu", "body_frd"] if variants == "all" else modes
+    results = []
+    rc = 1
+    for m in modes:
+        print(f"\n========== IMU mode: {m} ==========")
+        r = _check_one(seconds, m)
+        if r is None:
+            return 1
+        results.append((m, r))
+        rc = min(rc, r["rc"])
+    if len(results) > 1:
+        print("\n========== SUMMARY ==========")
+        print(f"{'imu mode':10s} {'raw err':>8s} {'aligned':>8s} {'scale':>6s}  fitted rotation (r,p,y deg)  verdict")
+        for m, r in results:
+            print(f"{m:10s} {r['raw']:8.2f} {r['aligned']:8.2f} {r['scale']:6.2f}  {str(r['rpy']):27s}  {r['verdict']}")
+    return rc
+
+
+def _check_one(seconds: float, imu_mode: str):
     import depthai as dai
     from ..oak.stereo import emulate_depth
     from ..sim.core import SimCore
@@ -40,12 +62,12 @@ def check(seconds: float = 30.0) -> int:
           f"RTABMapSLAM={hasattr(dai.node, 'RTABMapSLAM')}")
     if getattr(dai, "IS_SIMULATED", False):
         print("FAIL: `depthai` is the sim shim here - run without `oaksim drone`.")
-        return 1
+        return None
     devs = dai.Device.getAllAvailableDevices()
     print(f"OAK devices found: {len(devs)}")
     if not devs:
         print("FAIL: plug in the OAK-D Lite (it is only used as the calibration source).")
-        return 1
+        return None
     sc = Scenario(name="slamcheck", template="room", seed=11, obstacle_count=10, lighting="bright",
                   textures=True, size=(9.0, 9.0))
     core = SimCore.from_scenario(sc)
@@ -54,7 +76,7 @@ def check(seconds: float = 30.0) -> int:
     core.fc.takeoff(1.2, core.pos)
     core.step(5.0)
     core.pop_imu()
-    br = RtabmapBridge(core, db_path="slamcheck.db")
+    br = RtabmapBridge(core, db_path=f"slamcheck_{imu_mode}.db", imu_mode=imu_mode)
     p0, R0 = core.pos.copy(), core.R.copy()
     gt_d, est_d = [], []
     t0, last_print = core.t, -10.0
@@ -83,7 +105,8 @@ def check(seconds: float = 30.0) -> int:
         core.oak.close()
     if len(est_d) < 5:
         print("FAIL: RTAB-Map produced (almost) no pose. Check the console for RTAB-Map warnings.")
-        return 1
+        return {"rc": 1, "raw": float("nan"), "aligned": float("nan"), "scale": 0.0, "rpy": None,
+                "verdict": "no pose"}
     G, E = np.array(gt_d), np.array(est_d)
     raw_err = np.linalg.norm(G - E, axis=1)
     moved = float(np.linalg.norm(G[-1]))
@@ -97,17 +120,13 @@ def check(seconds: float = 30.0) -> int:
           f"mean {al_err.mean():.3f} m, final {al_err[-1]:.3f} m")
     scale = est_moved / max(moved, 1e-6)
     if est_moved < 0.2 * moved:
-        print("VERDICT: RTAB-Map barely moved - odometry is not tracking (features/depth/IMU input issue).")
-        rc = 1
+        verdict, rc = "not tracking", 1
     elif raw_err.mean() < 0.15 * max(moved, 1.0):
-        print("VERDICT: OK - RTAB-Map tracks the simulated flight.")
-        rc = 0
+        verdict, rc = "OK", 0
     elif al_err.mean() < 0.15 * max(moved, 1.0):
-        print("VERDICT: tracking works but the output frame is rotated -> frame-convention problem "
-              "(local transform). Send me this output.")
-        rc = 2
+        verdict, rc = "rotated frame", 2
     else:
-        print(f"VERDICT: poor tracking (scale {scale:.2f}). Send me this output.")
-        rc = 1
-    print("database: slamcheck.db (open it in the RTAB-Map desktop app)")
-    return rc
+        verdict, rc = "poor", 1
+    print(f"VERDICT ({imu_mode}): {verdict}   database: slamcheck_{imu_mode}.db")
+    return {"rc": rc, "raw": float(raw_err.mean()), "aligned": float(al_err.mean()), "scale": round(scale, 2),
+            "rpy": tuple(round(v) for v in _rpy(R)), "verdict": verdict}
