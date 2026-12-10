@@ -59,6 +59,18 @@ uint8_t quadratic = ENABLE_QUADRATIC;
 uint8_t emergency_br = ENABLE_EMERGENCY_BR;
 uint8_t debug = 0;                                 // activate debug prints
 
+/* --------------- VLM CO-PILOT (ground station, Qwen3.5-0.8B) --------------- */
+// Written over the radio by tiny-pulp-dronet-v3/vlm/vlm_live.py --control fusion.
+// Defaults leave the PULP-Dronet behaviour unchanged. The VLM can only REDUCE the
+// forward speed (scale in [0,1]) and add a bounded yaw bias. If the ground station
+// stops sending heartbeats for VLM_TIMEOUT_MS, the VLM inputs are ignored.
+float vlm_yaw_bias = 0.0f;     // [-1;+1], same unit as the CNN steering output
+float vlm_spd_scale = 1.0f;    // [0;1], multiplies the forward velocity
+uint16_t vlm_heartbeat = 0;    // incremented by the ground station at every update
+uint8_t vlm_enable = ENABLE_VLM;
+static uint16_t vlm_heartbeat_old = 0;
+static uint32_t vlm_last_tick = 0;
+
 // START / STOP mission parameter
 uint8_t fly = 0;         // Takeoff/landing command (GUI parameter)
 uint8_t landed = 0;     // Flag for indicating whether the drone landed
@@ -89,6 +101,7 @@ void compute_forward_velocity(float prob_of_col, float* forward_velocity_target)
 float low_pass_filtering(float data_new, float data_old, float alpha);
 void emergency_brake(float* forward_velocity, float critical_prob_collision);
 float integrate_collision(float prob_of_col, float integral_weight);
+void apply_vlm_copilot(float* forward_velocity, float* angular_velocity);
 
 
 /* --------------- FUNCTIONS --------------- */
@@ -236,6 +249,28 @@ void compute_angular_velocity(float steering_angle, float* angular_velocity)
     *angular_velocity = steering_angle*yaw_scaling;
 }
 
+// VLM co-pilot: the on-board CNN keeps full control of collision avoidance.
+// The VLM (on the ground station) can only slow the drone down and bias the yaw.
+void apply_vlm_copilot(float* forward_velocity, float* angular_velocity)
+{
+    uint32_t now = xTaskGetTickCount();
+    if (vlm_heartbeat != vlm_heartbeat_old) {   // fresh command from the ground station
+        vlm_heartbeat_old = vlm_heartbeat;
+        vlm_last_tick = now;
+    }
+    if ((now - vlm_last_tick) > M2T(VLM_TIMEOUT_MS)) {
+        return;                                  // stale: pure PULP-Dronet behaviour
+    }
+    float scale = vlm_spd_scale;
+    if (scale < 0.0f) scale = 0.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    float bias = vlm_yaw_bias;
+    if (bias >  VLM_MAX_YAW_BIAS) bias =  VLM_MAX_YAW_BIAS;
+    if (bias < -VLM_MAX_YAW_BIAS) bias = -VLM_MAX_YAW_BIAS;
+    *forward_velocity = (*forward_velocity) * scale;
+    *angular_velocity = (*angular_velocity) + bias * yaw_scaling;
+}
+
 void appMain()
 {
     DEBUG_PRINT("Dronet v2 started! \n");
@@ -359,9 +394,17 @@ void appMain()
 
             if (debug==8) DEBUG_PRINT("8.FINAL: Angular: %.3f, \tForward: %.3f \n", (double)angular_velocity, (double)forward_velocity);
 
+            // VLM co-pilot: bounded speed scaling and yaw bias (with heartbeat timeout)
+            float fwd_cmd = forward_velocity;
+            float yaw_cmd = angular_velocity;
+            if (vlm_enable==1){
+                apply_vlm_copilot(&fwd_cmd, &yaw_cmd);
+                if (debug==9) DEBUG_PRINT("9.VLM: Angular: %.3f, \tForward: %.3f \n", (double)yaw_cmd, (double)fwd_cmd);
+            }
+
             // Give setpoint to the controller
             if (fly==1){
-                setp_dronet = create_setpoint(forward_velocity, flying_height, angular_velocity);
+                setp_dronet = create_setpoint(fwd_cmd, flying_height, yaw_cmd);
                 commanderSetSetpoint(&setp_dronet, 3);
             }
 
@@ -435,3 +478,11 @@ PARAM_ADD(PARAM_FLOAT, integ_th, &integral_thresh)
 PARAM_ADD(PARAM_FLOAT, brake_th, &critical_prob_collision)
 PARAM_ADD(PARAM_FLOAT, quantum, &nemo_quantum)      // nemo quantum value
 PARAM_GROUP_STOP(DRONET_PARAMS)
+
+// VLM co-pilot inputs (written by the ground station running Qwen3.5-0.8B)
+PARAM_GROUP_START(VLM)
+PARAM_ADD(PARAM_UINT8, enable, &vlm_enable)
+PARAM_ADD(PARAM_FLOAT, yaw_bias, &vlm_yaw_bias)
+PARAM_ADD(PARAM_FLOAT, spd_scale, &vlm_spd_scale)
+PARAM_ADD(PARAM_UINT16, heartbeat, &vlm_heartbeat)
+PARAM_GROUP_STOP(VLM)

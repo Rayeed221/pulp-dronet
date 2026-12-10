@@ -45,8 +45,27 @@
     ├── README.md
     ├── testing.py # Test a pre-trained model on the testing set in pytorch
     ├── training.py # training and validation of a PULP-Dronet v3 CNN.
-    └── utility.py # utility for python scripts: dataset loader, loss functions, checkpoint loading
+    ├── utility.py # utility for python scripts: dataset loader, loss functions, checkpoint loading
+    ├── vlm/ # Qwen3.5-0.8B vision-language co-pilot (ground station). See vlm/README.md
+    ├── vlm_chat.py # ask the VLM questions about what the drone sees
+    ├── vlm_offline.py # VLM (+CNN) on images, videos and the dataset: describe, navigate, explain, label, eval
+    └── vlm_live.py # live co-pilot: AI-deck stream + PULP-Dronet + VLM, optional radio control
 ```
+
+## VLM co-pilot (Qwen3.5-0.8B)
+
+PULP-Dronet can be paired with the [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) vision-language
+model. The model runs on the ground station and receives the AI-deck camera stream. It tells you **what the
+drone is seeing and where it is going**, can steer toward a goal given in natural language, and answers
+questions. The on-board CNN keeps control of collision avoidance. Backends: Ollama (`qwen3.5:0.8b`),
+Hugging Face Transformers, llama.cpp, vLLM, SGLang, LM Studio.
+
+```bash
+pip install -r vlm/requirements.txt && ollama pull qwen3.5:0.8b
+python vlm_live.py --source aideck --dronet drone --control monitor --show
+```
+
+See [vlm/README.md](vlm/README.md) for all the modes and the optional firmware patch.
 
 # Requirements
 

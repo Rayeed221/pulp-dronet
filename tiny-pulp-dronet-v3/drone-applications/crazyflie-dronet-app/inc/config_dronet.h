@@ -98,3 +98,11 @@
     // Emergency brake
     #define CRITICAL_PROB_COLL  0.7f    // Default: 0.7f
 #endif
+
+// VLM co-pilot (Qwen3.5-0.8B running on the ground station, see tiny-pulp-dronet-v3/vlm/)
+// Defaults are neutral: with no ground station, the drone flies exactly as before.
+#ifndef ENABLE_VLM
+    #define ENABLE_VLM          1       // 1: accept VLM.yaw_bias / VLM.spd_scale params from the radio
+#endif
+#define VLM_TIMEOUT_MS          1000    // ignore VLM inputs if no heartbeat for this long [ms]
+#define VLM_MAX_YAW_BIAS        0.5f    // max |yaw bias|, in CNN steering units [-1;+1]
