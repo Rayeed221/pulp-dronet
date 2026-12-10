@@ -1,0 +1,16 @@
+# Ground-station requirements for the Qwen3.5-0.8B VLM co-pilot.
+# Use a separate, recent Python (>= 3.9) environment: Qwen3.5 needs a recent
+# torch/transformers, not the torch 1.5 used for training/quantization (conda_deps.yml).
+numpy
+pillow
+pandas
+tqdm
+requests                 # ollama / OpenAI-compatible backends
+opencv-python            # visualization, webcam and video sources
+torch                    # PULP-Dronet on the host + transformers backend (tested: 2.15)
+torchvision
+# --- optional ---
+transformers             # backend "transformers": a release with Qwen3.5 support (tested: 5.27)
+accelerate
+cflib                    # radio link to the Crazyflie (--control monitor|supervisor|fusion)
+pytest                   # python -m pytest vlm/tests
